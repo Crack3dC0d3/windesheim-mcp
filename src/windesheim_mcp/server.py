@@ -113,7 +113,7 @@ async def login_start(ctx: Context) -> dict:
         try:
             _login_task.result()
         except Exception as e:  # noqa: BLE001
-            return {"ingelogd": False, "bericht": f"Login mislukt: {e}"}
+            return {"ingelogd": False, "fout": str(e), "bericht": f"Login mislukt: {e}"}
         await _na_login(ctx)
         return {"ingelogd": True, "bericht": "Ingelogd zonder 2FA (sessie was nog geldig)."}
     return {"bericht": "Nog geen nummer na 45 s; roep login_wait aan of bekijk ~/.local/state/windesheim-mcp/debug/."}
@@ -147,7 +147,7 @@ async def login_wait(ctx: Context, timeout_s: int = 150) -> dict:
         return {"ingelogd": False, "bezig": True,
                 "bericht": f"Nog niet goedgekeurd (nummer {_login_nummer}). Roep login_wait nogmaals aan."}
     except Exception as e:  # noqa: BLE001
-        return {"ingelogd": False, "bericht": f"Login mislukt: {e}. Probeer login_start opnieuw."}
+        return {"ingelogd": False, "fout": str(e), "bericht": f"Login mislukt: {e}. Probeer login_start opnieuw."}
     await _na_login(ctx)
     return {"ingelogd": True, "bericht": "Ingelogd op Ans en Brightspace."}
 
