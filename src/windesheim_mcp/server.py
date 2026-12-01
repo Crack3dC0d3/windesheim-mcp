@@ -29,6 +29,7 @@ _login_task: asyncio.Task | None = None
 _login_nummer: str | None = None
 _login_code: asyncio.Future[str] | None = None  # open zolang ADFS op een verificatiecode wacht
 _code_gevraagd = asyncio.Event()
+_nummer_gezien = asyncio.Event()  # gezet zodra ADFS het 2FA-nummer toont
 _ans: AnsClient | None = None
 _ans_lock = asyncio.Lock()
 _dash_cache: dict = {}
@@ -77,7 +78,9 @@ async def login_start(ctx: Context) -> dict:
     if _login_task and not _login_task.done():
         if _wacht_op_code():
             return {"code_nodig": True, "bericht": "Login loopt al en wacht op de verificatiecode. Roep login_code aan."}
-        return {"nummer": _login_nummer, "bericht": "Login loopt al. Roep login_wait aan."}
+        if _login_nummer:
+            return {"nummer": _login_nummer, "bericht": "Login loopt al. Roep login_wait aan."}
+        return {"bezig": True, "bericht": "Login loopt al (nog geen nummer of codevraag). Roep login_wait aan."}
     _login_nummer = None
     _login_code = None
     gezien = asyncio.Event()
@@ -85,6 +88,7 @@ async def login_start(ctx: Context) -> dict:
     def on_number(n: str) -> None:
         global _login_nummer
         _login_nummer = n
+        _nummer_gezien.set()
         gezien.set()
 
     async def vraag_code() -> str:
@@ -95,6 +99,7 @@ async def login_start(ctx: Context) -> dict:
         return await _login_code
 
     _code_gevraagd.clear()
+    _nummer_gezien.clear()
     await _ans_reset()
     _login_task = asyncio.create_task(auth.login(on_number, vraag_code=vraag_code))
     wacht = asyncio.create_task(gezien.wait())
@@ -116,7 +121,9 @@ async def login_start(ctx: Context) -> dict:
             return {"ingelogd": False, "fout": str(e), "bericht": f"Login mislukt: {e}"}
         await _na_login(ctx)
         return {"ingelogd": True, "bericht": "Ingelogd zonder 2FA (sessie was nog geldig)."}
-    return {"bericht": "Nog geen nummer na 45 s; roep login_wait aan of bekijk ~/.local/state/windesheim-mcp/debug/."}
+    return {"bezig": True,
+            "bericht": "Nog geen nummer na 45 s; de login loopt nog. Roep login_wait aan of bekijk "
+                       "~/.local/state/windesheim-mcp/debug/."}
 
 
 def _wacht_op_code() -> bool:
@@ -133,19 +140,43 @@ async def _na_login(ctx: Context) -> None:
 
 
 @mcp.tool()
-async def login_wait(ctx: Context, timeout_s: int = 150) -> dict:
-    """Wacht tot de login van login_start klaar is (gebruiker heeft op de telefoon goedgekeurd)."""
+async def login_wait(ctx: Context, timeout_s: int = 150, nummer: str | None = None) -> dict:
+    """Wacht tot de login van login_start klaar is (gebruiker heeft op de telefoon goedgekeurd).
+
+    Komt er onderweg alsnog een 2FA-nummer (`nummer`) of een vraag om een verificatiecode (`code_nodig`), dan
+    komt dit meteen terug in plaats van na de time-out: toon het nummer / vraag de code en roep daarna opnieuw aan.
+    `nummer`: het nummer dat de gebruiker al ziet (standaard: het laatst bekende); een ander nummer komt meteen terug.
+    """
     if not _login_task:
         return {"ingelogd": False, "bericht": "Geen login bezig. Roep login_start aan."}
+    if _wacht_op_code():
+        return {"ingelogd": False, "code_nodig": True, "bericht": "De login wacht op de verificatiecode. Roep login_code aan."}
+    nummer_bekend = nummer if nummer is not None else _login_nummer
+    # geen await tussen deze controle en clear(): on_number kan er niet tussendoor
+    if not (_login_nummer and _login_nummer != nummer_bekend):
+        _nummer_gezien.clear()
+        signalen = {asyncio.create_task(_code_gevraagd.wait()), asyncio.create_task(_nummer_gezien.wait())}
+    else:
+        signalen = set()
     try:
-        await asyncio.wait_for(asyncio.shield(_login_task), timeout=timeout_s)
-    except asyncio.TimeoutError:
+        if signalen:
+            await asyncio.wait({_login_task, *signalen}, timeout=timeout_s, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for s in signalen:
+            s.cancel()
+    if not _login_task.done():
         if _wacht_op_code():
             return {"ingelogd": False, "code_nodig": True, "bericht": "De login wacht op de verificatiecode. Roep login_code aan."}
+        if _login_nummer and _login_nummer != nummer_bekend:
+            return {"ingelogd": False, "bezig": True, "nummer": _login_nummer,
+                    "bericht": f"2FA-NUMMER: {_login_nummer}. Toon dit nummer nu aan de gebruiker (Microsoft "
+                               "Authenticator, binnen ~60 s) en roep daarna login_wait aan."}
         if not _login_nummer:
             return {"ingelogd": False, "bezig": True, "bericht": "De login loopt nog. Roep login_wait nogmaals aan."}
         return {"ingelogd": False, "bezig": True,
                 "bericht": f"Nog niet goedgekeurd (nummer {_login_nummer}). Roep login_wait nogmaals aan."}
+    try:
+        _login_task.result()
     except Exception as e:  # noqa: BLE001
         return {"ingelogd": False, "fout": str(e), "bericht": f"Login mislukt: {str(e).rstrip('.')}. Probeer login_start opnieuw."}
     await _na_login(ctx)

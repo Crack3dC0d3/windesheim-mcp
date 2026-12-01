@@ -23,18 +23,20 @@ function aftellen(s) { clearInterval(timer); let t = s; $("#balk").style.width =
     if (t <= 0) clearInterval(timer); }, 1000); }
 async function wachten() {
   if (bezig) return; bezig = true; let r;
-  try { r = await MCP.tool("login_wait", { timeout_s: 150 }); }
+  const getoond = /^\d{1,3}$/.test($("#nummer").textContent) ? $("#nummer").textContent : "";
+  try { r = await MCP.tool("login_wait", { timeout_s: 150, nummer: getoond }); }
   catch (e) { bezig = false; mislukt(e.message || String(e)); return; }
   bezig = false;
   const ok = (r && r.ingelogd) || /Ingelogd/.test(typeof r === "string" ? r : "");
   if (ok) { stopTimer(); zet("✓", "Ingelogd", "Ans en Brightspace zijn verbonden. Je kunt verder in de chat.", "klaar"); $("#opnieuw").hidden = true; return; }
   if (r && r.code_nodig) { toon(r); return; }   // bv. een tweede code in de Brightspace-ronde
-  if (r && r.bezig) { wachten(); return; }       // login loopt nog: huidige weergave laten staan
+  if (r && r.bezig) { if (r.nummer) toonNummer(r.nummer); wachten(); return; }  // loopt nog; nummer kan later komen
   mislukt(r && r.fout);
 }
 // server-`bericht` is voor het chatmodel; de kaart toont alleen de oorzaak (`fout`) of een vaste tekst
 function mislukt(fout) { stopTimer(); $("#codeform").hidden = true;
   zet("×", "Niet gelukt", fout ? "Inloggen mislukt: " + fout : "Inloggen is niet gelukt. Probeer het opnieuw.", "mis"); $("#opnieuw").hidden = false; }
+function toonNummer(n) { zet(n, "Tik dit nummer in Authenticator", "Open Microsoft Authenticator op je telefoon, tik op " + n + " en keur goed."); aftellen(60); }
 function vraagCode(uitleg) { zet("🔑", "Voer je verificatiecode in", uitleg); $("#codeform").hidden = false; $("#code").value = ""; $("#code").focus(); aftellen(120); }
 function stopTimer() { clearInterval(timer); $("#status").textContent = ""; }
 $("#codeform").onsubmit = async (e) => { e.preventDefault(); const code = $("#code").value.trim(); if (!code) return;
@@ -46,9 +48,9 @@ function toon(d) {
   if (d.code_nodig) { vraagCode(d.opnieuw ? "Windesheim vraagt (opnieuw) een code. Was de vorige verlopen of fout? Tik de nieuwste code uit je app in."
                                           : "Open je authenticator-app en tik de code van 6 cijfers hieronder in."); return; }
   if (d.ingelogd) { stopTimer(); zet("✓", "Ingelogd", "Ans en Brightspace zijn verbonden. Je kunt verder in de chat.", "klaar"); return; }
-  if (d.bezig) { zet("··", "Inloggen bij Windesheim", "Code geaccepteerd, inloggen wordt afgerond…"); wachten(); return; }
-  if (d.nummer) { zet(d.nummer, "Tik dit nummer in Authenticator", "Open Microsoft Authenticator op je telefoon, tik op " + d.nummer + " en keur goed.");
-    aftellen(60); wachten(); return; }
+  // bezig: login_code na een geaccepteerde code, of login_start zonder nummer/codevraag binnen 45 s
+  if (d.bezig) { zet("··", "Inloggen bij Windesheim", "Bezig met inloggen…"); wachten(); return; }
+  if (d.nummer) { toonNummer(d.nummer); wachten(); return; }
   mislukt(d.fout);
 }
 MCP.on("ui/notifications/tool-result", (p) => toon(MCP.data(p)));
