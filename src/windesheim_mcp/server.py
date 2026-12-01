@@ -235,12 +235,19 @@ async def ans_upload(assignment_id: int, file_path: str, confirm: bool = False) 
             await page.goto(f"https://ans.app{COURSE_PATH}/assignments/{assignment_id}/uploads", wait_until="networkidle")
             if "/uploads" not in page.url:
                 return f"Geen open uploadpagina (staat op {page.url}). Opdracht gesloten of al beoordeeld?"
-            async with page.expect_file_chooser() as fc:
-                await page.click("[data-js-add-file]")
-            await (await fc.value).set_files(str(pad))
-            await page.wait_for_function(
-                "(n) => document.querySelector('main').innerText.includes(n)", arg=pad.name, timeout=120_000)
-            await page.wait_for_load_state("networkidle")
+            # De bestandsnaam verschijnt al in de dropzone vóór de upload klaar is: wacht op Ans' eigen
+            # POST /uploads (na de upload naar de objectstore) en controleer daarna na herladen.
+            async with page.expect_response(
+                    lambda r: r.request.method == "POST" and r.url.split("?")[0].rstrip("/") == "https://ans.app/uploads",
+                    timeout=300_000) as antwoord:
+                async with page.expect_file_chooser() as fc:
+                    await page.click("[data-js-add-file]")
+                await (await fc.value).set_files(str(pad))
+            if (await antwoord.value).status >= 400:
+                return f"Upload mislukt (Ans gaf status {(await antwoord.value).status})."
+            await page.reload(wait_until="networkidle")
+            if pad.name not in await page.inner_text("main"):
+                return "Upload niet terug te zien op Ans na herladen; probeer opnieuw."
             return f"Geüpload: {pad.name} (nog niet definitief ingeleverd; gebruik ans_inleveren)."
         finally:
             await page.close()
@@ -263,10 +270,20 @@ async def ans_inleveren(assignment_id: int, confirm: bool = False) -> str:
             knop = page.locator("button[data-js-submit]")
             if not await knop.count() or await knop.is_disabled():
                 return "Inleverknop niet beschikbaar (geen bestand geüpload of al ingeleverd)."
-            page.once("dialog", lambda d: asyncio.ensure_future(d.accept()))
+            page.once("dialog", lambda d: asyncio.ensure_future(d.accept()))  # oude variant: browser-confirm
             await knop.click()
+            # Ans toont (data-confirm) een eigen venster "Weet je zeker ...?" met de knop Bevestigen
+            bevestig = page.get_by_role("button", name=re.compile(r"^(Bevestigen|Confirm)$"))
+            try:
+                await bevestig.first.wait_for(state="visible", timeout=10_000)
+                await bevestig.first.click()
+            except Exception:  # noqa: BLE001 - geen eigen venster: browser-confirm is al geaccepteerd
+                pass
             await page.wait_for_load_state("networkidle")
-            return f"Ingeleverd. Pagina nu: {page.url}"
+            await page.reload(wait_until="networkidle")
+            if not re.search(r"\bIngeleverd\b|\bSubmitted\b", await page.inner_text("main")):
+                return "Inleveren niet bevestigd door Ans; controleer met ans_result."
+            return "Ingeleverd (Ans toont 'Ingeleverd')."
         finally:
             await page.close()
     except SessionExpired as e:
