@@ -5,11 +5,14 @@
   border-bottom:6px solid var(--geel);padding:4px 6px 6px}
 .nummer.klaar{border-color:var(--boven)}.nummer.mis{border-color:var(--niet);color:var(--ink2)}
 .uitleg{font-size:15px;max-width:44ch}
+#codeform{margin-top:10px;gap:8px}#codeform[hidden]{display:none}#codeform input{font-size:22px;letter-spacing:.2em;width:8ch;padding:4px 8px}
 .tijd{height:4px;background:var(--line);border-radius:2px;overflow:hidden;max-width:280px}
 .tijd i{display:block;height:100%;background:var(--geel);width:100%;transition:width 1s linear}
 </style></head><body>
 <div class="kaart"><div class="nummer" id="nummer" aria-live="polite">··</div>
-<div><h1 id="kop">Inloggen bij Windesheim</h1><div class="uitleg" id="uitleg">Even wachten op het nummer…</div></div>
+<div><h1 id="kop">Inloggen bij Windesheim</h1><div class="uitleg" id="uitleg">Even wachten op het nummer…</div>
+<form id="codeform" class="rij" hidden><input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" aria-label="Verificatiecode">
+<button type="submit">Inloggen</button></form></div>
 <div><div class="tijd" aria-hidden="true"><i id="balk"></i></div><div class="rij" style="margin-top:8px"><span class="zacht klein" id="status"></span>
 <button id="opnieuw" hidden>Nieuw nummer aanvragen</button></div></div></div>
 <script>/*COMMON_JS*/
@@ -28,15 +31,20 @@ async function wachten() {
   catch (e) { zet("×", "Niet gelukt", e.message || String(e), "mis"); $("#opnieuw").hidden = false; }
   finally { bezig = false; }
 }
+function vraagCode(uitleg) { zet("🔑", "Voer je verificatiecode in", uitleg); $("#codeform").hidden = false; $("#code").value = ""; $("#code").focus(); aftellen(120); }
+$("#codeform").onsubmit = async (e) => { e.preventDefault(); const code = $("#code").value.trim(); if (!code) return;
+  $("#codeform").hidden = true; zet("··", "Inloggen bij Windesheim", "Code controleren…");
+  try { toon(await MCP.tool("login_code", { code })); } catch (err) { zet("×", "Niet gelukt", err.message || String(err), "mis"); $("#opnieuw").hidden = false; } };
 function toon(d) {
   if (!d) return;
-  if (d.ingelogd) { zet("✓", "Ingelogd", d.bericht || "Sessie is geldig.", "klaar"); return; }
+  if (d.code_nodig) { vraagCode(d.ingelogd === false && d.bericht ? d.bericht : "Open je authenticator-app en tik de code van 6 cijfers hieronder in."); return; }
+  if (d.ingelogd) { clearInterval(timer); $("#status").textContent = ""; zet("✓", "Ingelogd", d.bericht || "Sessie is geldig.", "klaar"); return; }
   if (d.nummer) { zet(d.nummer, "Tik dit nummer in Authenticator", "Open Microsoft Authenticator op je telefoon, tik op " + d.nummer + " en keur goed.");
     aftellen(60); wachten(); return; }
   zet("×", "Niet gelukt", d.bericht || "Onbekende fout", "mis"); $("#opnieuw").hidden = false;
 }
 MCP.on("ui/notifications/tool-result", (p) => toon(MCP.data(p)));
-$("#opnieuw").onclick = async () => { $("#opnieuw").hidden = true; zet("··", "Inloggen bij Windesheim", "Nieuw nummer aanvragen…");
+$("#opnieuw").onclick = async () => { $("#opnieuw").hidden = true; $("#codeform").hidden = true; zet("··", "Inloggen bij Windesheim", "Opnieuw inloggen…");
   try { toon(await MCP.tool("login_start", {})); } catch (e) { zet("×", "Niet gelukt", e.message || String(e), "mis"); $("#opnieuw").hidden = false; } };
 MCP.start();
 </script></body></html>
