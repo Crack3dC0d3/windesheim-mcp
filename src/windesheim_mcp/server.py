@@ -142,7 +142,10 @@ async def login_wait(ctx: Context, timeout_s: int = 150) -> dict:
     except asyncio.TimeoutError:
         if _wacht_op_code():
             return {"ingelogd": False, "code_nodig": True, "bericht": "De login wacht op de verificatiecode. Roep login_code aan."}
-        return {"ingelogd": False, "bericht": f"Nog niet goedgekeurd (nummer {_login_nummer}). Roep login_wait nogmaals aan."}
+        if not _login_nummer:
+            return {"ingelogd": False, "bezig": True, "bericht": "De login loopt nog. Roep login_wait nogmaals aan."}
+        return {"ingelogd": False, "bezig": True,
+                "bericht": f"Nog niet goedgekeurd (nummer {_login_nummer}). Roep login_wait nogmaals aan."}
     except Exception as e:  # noqa: BLE001
         return {"ingelogd": False, "bericht": f"Login mislukt: {e}. Probeer login_start opnieuw."}
     await _na_login(ctx)
@@ -158,15 +161,24 @@ async def login_code(ctx: Context, code: str, timeout_s: int = 60) -> dict:
     """
     if not _wacht_op_code():
         return {"ingelogd": False, "bericht": "Er wacht geen login op een code. Roep login_start aan."}
+    loop = asyncio.get_running_loop()
+    eind = loop.time() + timeout_s
     _code_gevraagd.clear()
     _login_code.set_result(code.strip())
     nieuwe_vraag = asyncio.create_task(_code_gevraagd.wait())
     await asyncio.wait({_login_task, nieuwe_vraag}, timeout=timeout_s, return_when=asyncio.FIRST_COMPLETED)
     nieuwe_vraag.cancel()
     if _wacht_op_code():
-        return {"ingelogd": False, "code_nodig": True,
-                "bericht": "De code werd niet geaccepteerd. Vraag de gebruiker om een nieuwe code en roep login_code aan."}
-    return await login_wait(ctx, timeout_s=1 if _login_task.done() else timeout_s)
+        # ADFS vraagt na een foute/verlopen code opnieuw, maar ook bij een tweede ronde (bv. Brightspace)
+        return {"ingelogd": False, "code_nodig": True, "opnieuw": True,
+                "bericht": "Windesheim vraagt (opnieuw) een verificatiecode: de vorige werd niet geaccepteerd, of er "
+                           "is nog een code nodig. Vraag de gebruiker om de nieuwste code en roep login_code aan."}
+    # alleen de resterende tijd wachten, niet nog eens de volle timeout_s
+    rest = eind - loop.time()
+    if not _login_task.done() and rest < 1:
+        return {"ingelogd": False, "bezig": True,
+                "bericht": "Code doorgegeven; de login loopt nog. Roep login_wait aan."}
+    return await login_wait(ctx, timeout_s=max(1, int(rest)))
 
 
 @mcp.tool()

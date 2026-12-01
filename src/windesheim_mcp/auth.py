@@ -136,10 +136,12 @@ async def _vind_nummer(page: Page) -> str | None:
     return None
 
 
-async def _code_veld_leeg(page: Page) -> bool:
-    """True als de ADFS-pagina een leeg, zichtbaar veld voor de verificatiecode toont."""
+async def _code_veld(page: Page) -> tuple[bool, bool]:
+    """(zichtbaar, leeg) voor het veld van de verificatiecode op de ADFS-pagina."""
     veld = await page.query_selector(CODE_SELECTOR)
-    return bool(veld and await veld.is_visible() and not await veld.input_value())
+    if not (veld and await veld.is_visible()):
+        return False, False
+    return True, not await veld.input_value()
 
 
 async def _adfs(page: Page, on_number: Callable[[str], None], vraag_code: VraagCode | None = None) -> None:
@@ -164,24 +166,26 @@ async def _adfs(page: Page, on_number: Callable[[str], None], vraag_code: VraagC
         if host(page.url) != ADFS_HOST:
             return
         try:
-            fout = await page.query_selector("#errorText")
+            fout_el = await page.query_selector("#errorText")
+            fout = (await fout_el.inner_text()).strip() if fout_el else ""
+            code_zichtbaar, code_leeg = await _code_veld(page)
         except PlaywrightError:  # pagina navigeert net (bv. 2FA goedgekeurd)
             continue
-        if fout and (await fout.inner_text()).strip():
-            await _debug(page, "adfs-fout")
-            raise LoginError(f"ADFS weigert: {(await fout.inner_text()).strip()}")
         if page.url != vorige:
             vorige = page.url
             await _debug(page, "adfs")
-        try:
-            code_nodig = await _code_veld_leeg(page)
-        except PlaywrightError:
-            continue
-        if code_nodig:
+        # Een foute of verlopen code geeft de codepagina opnieuw, met een melding in #errorText:
+        # dat is een nieuwe poging, geen harde weigering.
+        if fout and not code_zichtbaar:
+            await _debug(page, "adfs-fout")
+            raise LoginError(f"ADFS weigert: {fout}")
+        if code_zichtbaar and (code_leeg or fout):
             if vraag_code is None:
                 raise LoginError("Windesheim vraagt een verificatiecode, maar deze login kan er geen opvragen.")
             if code_pogingen >= CODE_POGINGEN:
-                raise LoginError(f"Verificatiecode {CODE_POGINGEN} keer niet geaccepteerd.")
+                await _debug(page, "adfs-fout")
+                raise LoginError(f"Verificatiecode {CODE_POGINGEN} keer niet geaccepteerd"
+                                 + (f": {fout}" if fout else "."))
             code_pogingen += 1
             await _debug(page, "code")
             notify("Windesheim 2FA", "Voer de verificatiecode uit je authenticator-app in.")
@@ -190,7 +194,12 @@ async def _adfs(page: Page, on_number: Callable[[str], None], vraag_code: VraagC
             except asyncio.TimeoutError:
                 break
             await page.fill(CODE_SELECTOR, re.sub(r"\s", "", code))
-            await page.click(CODE_KNOP)
+            # wacht tot ADFS de code verwerkt heeft, anders lijkt de oude foutmelding een nieuwe weigering
+            try:
+                async with page.expect_navigation(timeout=30_000):
+                    await page.click(CODE_KNOP)
+            except PlaywrightError:
+                pass
             continue
         if not genoemd:
             try:
@@ -297,9 +306,46 @@ def _toon_nummer(n: str) -> None:
           f"  Open Microsoft Authenticator, tik {n} in en keur goed (binnen ~60 s).\n", flush=True)
 
 
+async def _lees_regel(prompt: str) -> str:
+    """Lees een regel van stdin zonder thread die bij een time-out blijft hangen (to_thread(input) blokkeert
+    bij het afsluiten van asyncio.run tot er alsnog invoer komt)."""
+    print(prompt, end="", flush=True)
+    loop = asyncio.get_running_loop()
+    regel: asyncio.Future[str] = loop.create_future()
+
+    def zet(tekst: str) -> None:
+        if not regel.done():
+            regel.set_result(tekst)
+
+    try:
+        fd = sys.stdin.fileno()
+        loop.add_reader(fd, lambda: zet(sys.stdin.readline()))
+    except (NotImplementedError, ValueError, OSError, AttributeError):
+        # bv. Windows (Proactor-loop): daemon-thread, die houdt het afsluiten niet tegen
+        import threading
+
+        def lees() -> None:
+            tekst = sys.stdin.readline()
+            try:
+                loop.call_soon_threadsafe(zet, tekst)
+            except RuntimeError:  # loop al gesloten na een time-out
+                pass
+
+        threading.Thread(target=lees, daemon=True).start()
+        tekst = await regel
+    else:
+        try:
+            tekst = await regel
+        finally:
+            loop.remove_reader(fd)
+    if not tekst:
+        raise LoginError("Geen invoer: stdin is gesloten.")
+    return tekst.strip()
+
+
 async def _vraag_code_cli() -> str:
     print("\n  Windesheim vraagt een verificatiecode (6 cijfers uit je authenticator-app).", flush=True)
-    return await asyncio.to_thread(input, "  Verificatiecode: ")
+    return await _lees_regel("  Verificatiecode: ")
 
 
 def login_cli() -> None:

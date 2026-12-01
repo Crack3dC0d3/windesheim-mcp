@@ -8,8 +8,9 @@ platforms Windesheim students use every day:
 - **Brightspace** (`leren.windesheim.nl`): courses, content, files, assignments, calendar and grades.
 
 You log in **once** for both, with your normal Windesheim account and your 2FA: either the number-matching
-prompt in Microsoft Authenticator, or a 6-digit verification code from any authenticator app or hardware token. The login runs headless in the background; you only type a two-digit number on your
-phone.
+prompt in Microsoft Authenticator, or a 6-digit verification code from any authenticator app or hardware token.
+The login runs headless in the background; you only type the two-digit number in Authenticator, or give the
+6-digit code from your app.
 
 > Unofficial student project. Not affiliated with or endorsed by Windesheim, Ans or D2L. It uses your own account
 > and does nothing you couldn't do in the browser yourself. Use it at your own risk.
