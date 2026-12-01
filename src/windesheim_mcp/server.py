@@ -147,7 +147,7 @@ async def login_wait(ctx: Context, timeout_s: int = 150) -> dict:
         return {"ingelogd": False, "bezig": True,
                 "bericht": f"Nog niet goedgekeurd (nummer {_login_nummer}). Roep login_wait nogmaals aan."}
     except Exception as e:  # noqa: BLE001
-        return {"ingelogd": False, "fout": str(e), "bericht": f"Login mislukt: {e}. Probeer login_start opnieuw."}
+        return {"ingelogd": False, "fout": str(e), "bericht": f"Login mislukt: {str(e).rstrip('.')}. Probeer login_start opnieuw."}
     await _na_login(ctx)
     return {"ingelogd": True, "bericht": "Ingelogd op Ans en Brightspace."}
 
